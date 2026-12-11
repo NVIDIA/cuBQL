@@ -24,7 +24,12 @@ add_executable(cuBQL_traversal_smoke_cases traversal_smoke_cases.cpp)
 target_include_directories(cuBQL_traversal_smoke_cases PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_features(cuBQL_traversal_smoke_cases PRIVATE cxx_std_17)
 add_test(NAME cuBQL_traversal_smoke_cases COMMAND cuBQL_traversal_smoke_cases)
-set_tests_properties(cuBQL_traversal_smoke_cases PROPERTIES LABELS "runtime;cpu")
+add_executable(cuBQL_public_traversal_regression public_traversal_regression.cpp)
+target_include_directories(cuBQL_public_traversal_regression PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_features(cuBQL_public_traversal_regression PRIVATE cxx_std_17)
+add_test(NAME cuBQL_public_traversal_regression COMMAND cuBQL_public_traversal_regression)
+set_tests_properties(cuBQL_traversal_smoke_cases cuBQL_public_traversal_regression
+  PROPERTIES LABELS "runtime;cpu")
 
 add_test(NAME cuBQL_no_crt_nvrtc_compile_only
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_nvrtc.py
@@ -45,7 +50,15 @@ if (CUBQL_RUN_WARP_TESTS)
 endif()
 
 if (CUBQL_HAVE_CUDA)
-  # Compile the no-CRT fixture with NVCC as well as NVRTC.
+  option(CUBQL_RUN_GPU_TESTS "Run traversal tests on a CUDA device" OFF)
+  add_executable(cuBQL_traversal_smoke_gpu traversal_smoke_gpu.cu)
+  target_include_directories(cuBQL_traversal_smoke_gpu PRIVATE ${PROJECT_SOURCE_DIR})
+  if (CUBQL_RUN_GPU_TESTS)
+    add_test(NAME cuBQL_traversal_smoke_gpu COMMAND cuBQL_traversal_smoke_gpu)
+    set_tests_properties(cuBQL_traversal_smoke_gpu PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "runtime;gpu")
+  endif()
+  # Object libraries are built for compilation coverage, never run by CTest.
   add_library(cuBQL_no_crt_device_cores_compile_only OBJECT no_crt_device_cores.cu)
   target_include_directories(cuBQL_no_crt_device_cores_compile_only PRIVATE ${PROJECT_SOURCE_DIR})
   add_library(cuBQL_public_traversal_compile_only OBJECT public_traversal_compile.cu)
