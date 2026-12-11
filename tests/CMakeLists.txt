@@ -10,7 +10,7 @@ if (CUBQL_HAVE_CUDA)
   add_test(NAME cubql_morton_sort_range COMMAND cubql_morton_sort_range)
 endif()
 
-foreach(header fixedBoxQuery fixedRadiusQuery)
+foreach(header fixedBoxQuery fixedRadiusQuery shrinkingRadiusQuery)
   add_library(cuBQL_header_${header} OBJECT public_header_compile.cpp)
   target_include_directories(cuBQL_header_${header} PRIVATE ${PROJECT_SOURCE_DIR})
   target_compile_definitions(cuBQL_header_${header} PRIVATE

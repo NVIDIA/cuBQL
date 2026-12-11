@@ -12,5 +12,5 @@ cmake --build build
 
 | Source files (under `tests/`) | CMake target / CTest name | What it covers |
 | --- | --- | --- |
-| `public_header_compile.cpp` | `cuBQL_header_<header>` (build only; one per header) | Compiles `fixedBoxQuery.h`, `fixedRadiusQuery.h` independently. |
+| `public_header_compile.cpp` | `cuBQL_header_<header>` (build only; one per header) | Compiles `fixedBoxQuery.h`, `fixedRadiusQuery.h`, `shrinkingRadiusQuery.h` independently. |
 | `public_traversal_compile.cu` | `cuBQL_public_traversal_compile_only` (build only) | Instantiates the public queries covered at this stage with NVCC. |

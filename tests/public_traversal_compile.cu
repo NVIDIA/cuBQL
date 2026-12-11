@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 #include "cuBQL/traversal/fixedBoxQuery.h"
 #include "cuBQL/traversal/fixedRadiusQuery.h"
+#include "cuBQL/traversal/shrinkingRadiusQuery.h"
 
 template<typename BVH>
 __device__ void instantiate(BVH bvh, unsigned int *count)
@@ -13,8 +14,10 @@ __device__ void instantiate(BVH bvh, unsigned int *count)
   auto visit = [count] __device__ (unsigned int) {
     atomicAdd(count,1u); return CUBQL_CONTINUE_TRAVERSAL;
   };
+  auto shrink = [count] __device__ (unsigned int) { atomicAdd(count,1u); return 10.f; };
   cuBQL::fixedBoxQuery::forEachPrim(
       visit,bvh,cuBQL::box3f(cuBQL::vec3f(-1),cuBQL::vec3f(1)));
+  cuBQL::shrinkingRadiusQuery::forEachPrim(shrink,bvh,cuBQL::vec3f(0),10.f);
 }
 
 extern "C" __global__ void binary_public_probe(cuBQL::bvh3f bvh, unsigned int *count)
