@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// COMPILE ONLY: NVCC instantiation of the normal public API, not WP_NO_CRT.
+// These kernels are not launched by CTest. If launched manually, provide a
+// valid device BVH and an initialized device counter shared by all threads.
+#include <cuda_runtime.h>
+#include "cuBQL/traversal/fixedBoxQuery.h"
+
+template<typename BVH>
+__device__ void instantiate(BVH bvh, unsigned int *count)
+{
+  auto visit = [count] __device__ (unsigned int) {
+    atomicAdd(count,1u); return CUBQL_CONTINUE_TRAVERSAL;
+  };
+  cuBQL::fixedBoxQuery::forEachPrim(
+      visit,bvh,cuBQL::box3f(cuBQL::vec3f(-1),cuBQL::vec3f(1)));
+}
+
+extern "C" __global__ void binary_public_probe(cuBQL::bvh3f bvh, unsigned int *count)
+{
+  instantiate(bvh,count);
+}
+
+extern "C" __global__ void wide2_public_probe(
+    cuBQL::WideBVH<float,3,2> bvh, unsigned int *count) { instantiate(bvh,count); }
+extern "C" __global__ void wide4_public_probe(
+    cuBQL::WideBVH<float,3,4> bvh, unsigned int *count) { instantiate(bvh,count); }
+extern "C" __global__ void wide8_public_probe(
+    cuBQL::WideBVH<float,3,8> bvh, unsigned int *count) { instantiate(bvh,count); }

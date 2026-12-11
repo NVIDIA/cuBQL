@@ -9,3 +9,18 @@ if (CUBQL_HAVE_CUDA)
     CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
   add_test(NAME cubql_morton_sort_range COMMAND cubql_morton_sort_range)
 endif()
+
+foreach(header fixedBoxQuery)
+  add_library(cuBQL_header_${header} OBJECT public_header_compile.cpp)
+  target_include_directories(cuBQL_header_${header} PRIVATE ${PROJECT_SOURCE_DIR})
+  target_compile_definitions(cuBQL_header_${header} PRIVATE
+    CUBQL_TEST_HEADER="cuBQL/traversal/${header}.h")
+  target_compile_features(cuBQL_header_${header} PRIVATE cxx_std_17)
+endforeach()
+
+if (CUBQL_HAVE_CUDA)
+  add_library(cuBQL_public_traversal_compile_only OBJECT public_traversal_compile.cu)
+  target_include_directories(cuBQL_public_traversal_compile_only PRIVATE ${PROJECT_SOURCE_DIR})
+  target_compile_options(cuBQL_public_traversal_compile_only PRIVATE
+    $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--extended-lambda>)
+endif()
