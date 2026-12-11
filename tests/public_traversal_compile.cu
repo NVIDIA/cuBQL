@@ -5,6 +5,7 @@
 // valid device BVH and an initialized device counter shared by all threads.
 #include <cuda_runtime.h>
 #include "cuBQL/traversal/fixedBoxQuery.h"
+#include "cuBQL/traversal/fixedRadiusQuery.h"
 
 template<typename BVH>
 __device__ void instantiate(BVH bvh, unsigned int *count)
@@ -19,6 +20,10 @@ __device__ void instantiate(BVH bvh, unsigned int *count)
 extern "C" __global__ void binary_public_probe(cuBQL::bvh3f bvh, unsigned int *count)
 {
   instantiate(bvh,count);
+  auto visit = [count] __device__ (unsigned int) {
+    atomicAdd(count,1u); return CUBQL_CONTINUE_TRAVERSAL;
+  };
+  cuBQL::fixedRadiusQuery::forEachPrim(visit,bvh,cuBQL::vec3f(0),10.f);
 }
 
 extern "C" __global__ void wide2_public_probe(
