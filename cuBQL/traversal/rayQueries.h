@@ -5,6 +5,7 @@
 
 #include "cuBQL/traversal/shrinkingRayQuery_device.h"
 #include "cuBQL/traversal/wideShrinkingRayQuery_device.h"
+#include "cuBQL/traversal/twoLevelShrinkingRayQuery_device.h"
 
 #include "cuBQL/math/vec.h"
 #include "cuBQL/math/box.h"
@@ -379,7 +380,7 @@ namespace cuBQL {
                                       ray_t<T> &ray,
                                       bool dbg)
   {
-    auto perLeaf = [dbg,bvh,&ray,lambdaToExecuteForEachCandidate]
+    auto perLeaf = [bvh,&ray,lambdaToExecuteForEachCandidate]
       (const uint32_t *leaf, int count) {
       for (int i=0;i<count;i++)
         ray.tMax = lambdaToExecuteForEachCandidate(leaf[i]);
@@ -414,11 +415,6 @@ namespace cuBQL {
               ray_t<T> &ray,
               bool _dbg)
   {
-// #ifdef NDEBUG
-    const bool dbg = false;
-// #else
-//     bool dbg = _dbg;
-// #endif
     using bvh_t = BinaryBVH<T,3>;
     using node_t = typename bvh_t::node_t;
     using scalar_t = typename bvh_t::scalar_t;
@@ -448,7 +444,6 @@ namespace cuBQL {
     // ------------------------------------------------------------------
     // traverse until there's nothing left to traverse:
     // ------------------------------------------------------------------
-    // if (dbg) dout << "fixedBoxQuery::traverse" << endl;
     while (true) {
 
       // ------------------------------------------------------------------
@@ -457,9 +452,7 @@ namespace cuBQL {
       // at which we need to pop
       // ------------------------------------------------------------------
       while (true) {
-        // if (dbg) printf("node %i.%i\n",(int)node.offset,(int)node.count);
         if (node.count != 0) {
-          // return;//xx
           // it's a boy! - seriously: this is not a inner node; so
           // we're either at a final leaf, or at an instance node
           if (blasStackBase != nullptr)
@@ -469,15 +462,6 @@ namespace cuBQL {
           // it's not a real leaf, so this must be a instance node
           tlasSavedNodePtr = bvh.nodes;
           tlasSavedPrimIDs = bvh.primIDs;
-#ifndef NDEBUG
-          // if (node.count != 1)
-          //   printf("TWO-LEVEL BVH MUST BE BUILT WITH 1 PRIM PER LEAF!\n");
-#endif
-          // if (dbg)
-          //   printf("inner-leaf primIDs %p ofs %i count %i\n",
-          //          bvh.primIDs,
-          //          (int)node.offset,
-          //          (int)node.count);
               
           int instID
             = bvh.primIDs
@@ -505,7 +489,6 @@ namespace cuBQL {
           // now check if those blas root node is _also_ a leaf:
           if (node.count != 0)
             break;
-          // if (dbg) printf("new node %i.%i\n",(int)node.offset,(int)node.count);
         }          
 
         
@@ -514,17 +497,8 @@ namespace cuBQL {
         node_t n0 = bvh.nodes[n0Idx];
         node_t n1 = bvh.nodes[n1Idx];
         scalar_t node_t0 = scalar_t(0), node_t1 = scalar_t(0);
-        bool o0 = rayIntersectsBox(node_t0,ray,rcp_dir,n0.bounds,dbg);
-        bool o1 = rayIntersectsBox(node_t1,ray,rcp_dir,n1.bounds,dbg);
-
-        // return; //xx
-
-        // if (dbg) {
-        //   dout << " node L " << n0.bounds << "\n";
-        //   dout << " node R " << n1.bounds << "\n";
-        //   dout << "children L hit " << int(o0) << " dist " << node_t0
-        //        << " R hit " << int(o1) << " dist " << node_t1 << "\n";
-        // }
+        bool o0 = rayIntersectsBox(node_t0,ray,rcp_dir,n0.bounds);
+        bool o1 = rayIntersectsBox(node_t1,ray,rcp_dir,n1.bounds);
         if (o0) {
           if (o1) {
             if ((stackPtr-traversalStack) >= STACK_DEPTH) {
@@ -552,14 +526,10 @@ namespace cuBQL {
         }
       }
 
-      // return;//xx
       
       if (node.count != 0 && blasStackBase != nullptr) {
         // we're at a valid leaf: call the lambda and see if that gave
         // us a new, closer cull radius
-        // if (dbg)
-        //   printf("trav leaf-leaf primIDs %p offset %i count %i\n",
-        //          bvh.primIDs,(int)node.offset,(int)node.count);
         ray.tMax  = processLeaf(bvh.primIDs,(int)node.offset,(int)node.count);
       }
       // ------------------------------------------------------------------
@@ -617,18 +587,17 @@ namespace cuBQL {
               ray_t<T> &ray,
               bool dbg)
   {
-    auto perLeaf = [dbg,&bvh,&ray,
+    auto perLeaf = [&bvh,&ray,
                     enterBlas,
                     leaveBlas,
                     intersectPrim]
       (const uint32_t *primIDs, int offset, int count) {
-      // if (dbg) printf("AT LEAF!, primIDs %p, count %i\n",bvh.primIDs,count);
-      for (int i=0;i<count;i++) { 
-        int primIdx = offset+i;
-        if (primIDs) primIdx = primIDs[primIdx];
-        ray.tMax = min(ray.tMax,intersectPrim(primIdx));
-      }
-      // if (dbg) printf("LEAVING LEAF! t = %f\n",ray.tMax);
+      auto perPrim = [&ray,&intersectPrim](int primID) {
+        ray.tMax = min(ray.tMax,intersectPrim(primID));
+        return ray.tMax;
+      };
+      ray.tMax = shrinkingRayQuery::twoLevel::device::forEachPrim(
+        perPrim,primIDs,offset,count,ray.tMax);
       return ray.tMax;
     };
     shrinkingRayQuery::twoLevel::forEachLeaf
