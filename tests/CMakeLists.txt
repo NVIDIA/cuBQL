@@ -10,6 +10,8 @@ if (CUBQL_HAVE_CUDA)
   add_test(NAME cubql_morton_sort_range COMMAND cubql_morton_sort_range)
 endif()
 
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
 foreach(header fixedAnyShapeQuery fixedBoxQuery fixedRadiusQuery shrinkingRadiusQuery rayQueries)
   add_library(cuBQL_header_${header} OBJECT public_header_compile.cpp)
   target_include_directories(cuBQL_header_${header} PRIVATE ${PROJECT_SOURCE_DIR})
@@ -18,7 +20,34 @@ foreach(header fixedAnyShapeQuery fixedBoxQuery fixedRadiusQuery shrinkingRadius
   target_compile_features(cuBQL_header_${header} PRIVATE cxx_std_17)
 endforeach()
 
+add_executable(cuBQL_traversal_smoke_cases traversal_smoke_cases.cpp)
+target_include_directories(cuBQL_traversal_smoke_cases PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_features(cuBQL_traversal_smoke_cases PRIVATE cxx_std_17)
+add_test(NAME cuBQL_traversal_smoke_cases COMMAND cuBQL_traversal_smoke_cases)
+set_tests_properties(cuBQL_traversal_smoke_cases PROPERTIES LABELS "runtime;cpu")
+
+add_test(NAME cuBQL_no_crt_nvrtc_compile_only
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_nvrtc.py
+          ${PROJECT_SOURCE_DIR})
+set_tests_properties(cuBQL_no_crt_nvrtc_compile_only PROPERTIES
+  SKIP_RETURN_CODE 77 LABELS "compile-only;no-crt")
+
+# Uses Warp's NVRTC compiler, so this also works without an NVCC toolchain.
+option(CUBQL_RUN_WARP_TESTS "Compile and execute no-CRT tests through installed Warp" OFF)
+set(CUBQL_WARP_TEST_PYTHON_EXECUTABLE "${Python3_EXECUTABLE}" CACHE FILEPATH
+    "Python interpreter with warp-lang installed for the optional integration test")
+if (CUBQL_RUN_WARP_TESTS)
+  add_test(NAME cuBQL_warp_no_crt
+    COMMAND ${CUBQL_WARP_TEST_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_warp.py
+            ${PROJECT_SOURCE_DIR})
+  set_tests_properties(cuBQL_warp_no_crt PROPERTIES
+    SKIP_RETURN_CODE 77 LABELS "runtime;gpu;warp;no-crt" RUN_SERIAL TRUE)
+endif()
+
 if (CUBQL_HAVE_CUDA)
+  # Compile the no-CRT fixture with NVCC as well as NVRTC.
+  add_library(cuBQL_no_crt_device_cores_compile_only OBJECT no_crt_device_cores.cu)
+  target_include_directories(cuBQL_no_crt_device_cores_compile_only PRIVATE ${PROJECT_SOURCE_DIR})
   add_library(cuBQL_public_traversal_compile_only OBJECT public_traversal_compile.cu)
   target_include_directories(cuBQL_public_traversal_compile_only PRIVATE ${PROJECT_SOURCE_DIR})
   target_compile_options(cuBQL_public_traversal_compile_only PRIVATE
