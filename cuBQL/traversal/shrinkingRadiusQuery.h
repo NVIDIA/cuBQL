@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "cuBQL/traversal/shrinkingRadiusQuery_device.h"
+#include "cuBQL/traversal/wideShrinkingRadiusQuery_device.h"
+
 #include "cuBQL/bvh.h"
 #include <cuBQL/math/vec.h>
 #include <cuBQL/math/box.h>
@@ -248,124 +251,11 @@ namespace cuBQL {
                      vec_t<T,D> queryPoint,
                      float sqrMaxSearchRadius)
     {
-      float sqrCullDist = sqrMaxSearchRadius;
-      struct StackEntry {
-        union {
-          struct {
-            uint32_t idx;
-            float    dist;
-          };
-          uint64_t forALign;
-        };
+      auto nodeDistance = [queryPoint](const auto &node) {
+        return fSqrDistance_rd(queryPoint,node.bounds);
       };
-      const int stackSize = 64;
-      StackEntry traversalStack[stackSize], *stackPtr = traversalStack;
-      typename bvh_t<T,D>::node_t::Admin node = bvh.nodes[0].admin;
-      // ------------------------------------------------------------------
-      // traverse until there's nothing left to traverse:
-      // ------------------------------------------------------------------
-      while (true) {
-
-        // ------------------------------------------------------------------
-        // traverse INNER nodes downward; breaking out if we either find
-        // a leaf within the current search radius, or found a dead-end
-        // at which we need to pop
-        // ------------------------------------------------------------------
-        while (true) {
-          if (node.count != 0)
-            // it's a boy! - seriously: this is not a inner node, step
-            // out of down-travesal and let leaf code pop in.
-            break;
-
-          uint32_t n0Idx = (uint32_t)node.offset+0;
-          uint32_t n1Idx = (uint32_t)node.offset+1;
-          typename bvh_t<T,D>::node_t n0 = bvh.nodes[n0Idx];
-          typename bvh_t<T,D>::node_t n1 = bvh.nodes[n1Idx];
-          float d0 = fSqrDistance_rd(queryPoint,n0.bounds);
-          float d1 = fSqrDistance_rd(queryPoint,n1.bounds);
-          if (min(d0,d1) >= sqrCullDist) {
-            // both children are too far away; this is a dead end
-            node.count = 0;
-            break;
-          }
-
-          uint32_t farID;
-          if (d0 < d1) {
-            // go left side, possibly pop right side
-            node = n0.admin;
-            farID = n1Idx;
-          } else {
-            // go left side, possibly pop right side
-            node = n1.admin;
-            farID = n0Idx;
-          }
-          float farChildDist = max(d0,d1);
-          bool  bothInRange = (farChildDist < sqrCullDist);
-          if (bothInRange) {
-            if (stackPtr >= traversalStack+stackSize) {
-              // printf("stack overflow\n");
-              return;
-            }
-            *stackPtr++ = StackEntry{ farID, farChildDist }; }
-        }
-      
-        if (node.count != 0) {
-          // we're at a valid leaf: call the lambda and see if that gave
-          // us a enw, closer cull radius
-          float leafResult
-            = lambdaToExecuteForEachCandidateLeaf(bvh.primIDs+node.offset,node.count);
-          if (leafResult < 0.f) return;
-          sqrCullDist = min(sqrCullDist,leafResult);
-        }
-        // ------------------------------------------------------------------
-        // pop next un-traversed node from stack, discarding any nodes
-        // that are more distant than whatever query radius we now have
-        // ------------------------------------------------------------------
-        while (true) {
-          if (stackPtr == traversalStack)
-            return;
-          StackEntry fromStack = *--stackPtr;
-          if (fromStack.dist <= sqrCullDist) {
-            node = bvh.nodes[fromStack.idx].admin;
-            // found one!
-            break;
-          }
-          // discard this one, it's too far away (apparently the search
-          // radius has shrunk since we pushed this node
-          continue;
-        }
-      }
-    }
-
-#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
-    // device pass: use the toolchain's __int_as_float/__float_as_int builtins
-#else
-    inline float __int_as_float(int i) { return (const float &)i; }
-    inline int __float_as_int(float f) { return (const int &)f; }
-#endif
-    
-    template<int N>
-    struct ChildOrder {
-      inline __cubql_both void clear(int i) { v[i] = (uint64_t)-1; }
-      inline __cubql_both void set(int i, float dist, uint32_t payload)
-      { v[i] = (uint64_t(__float_as_int(dist))<<32) | payload; }
-      
-      uint64_t v[N];
-    };
-    
-    template<int N>
-    inline __cubql_both void sort(ChildOrder<N> &children)
-    {
-// #pragma unroll
-      for (int i=N-1;i>0;--i) {
-// #pragma unroll
-        for (int j=0;j<i;j++) {
-          uint64_t c0 = children.v[j+0];
-          uint64_t c1 = children.v[j+1];
-          children.v[j+0] = min(c0,c1);
-          children.v[j+1] = max(c0,c1);
-        }
-      }
+      device::forEachLeaf(
+          lambdaToExecuteForEachCandidateLeaf,bvh.nodes,bvh.primIDs,nodeDistance,sqrMaxSearchRadius);
     }
 
     /*! performs a 'shrinking radius (leaf-)query', which iterate
@@ -393,77 +283,13 @@ namespace cuBQL {
                      vec_t<T,D> queryPoint,
                      float /* SQUARE OF maxmimum search radius */maxQueryDistSquare)
     {
-      enum { stackSize = 64 };
-      uint64_t stackBase[stackSize], *stackPtr = stackBase;
-      int nodeID = 0;
-      ChildOrder<W> childOrder;
-      while (true) {
-        while (true) {
-          while (nodeID == -1) {
-            if (stackPtr == stackBase)
-              return;
-            uint64_t tos = *--stackPtr;
-            if (__int_as_float(tos>>32) > maxQueryDistSquare)
-              continue;
-            nodeID = (uint32_t)tos;
-            // pop....
-          }
-          if (nodeID & (1<<31))
-            break;
-          
-          const typename WideBVH<float,3,W>::Node &node = bvh.nodes[nodeID];
-// #pragma unroll
-          for (int c=0;c<W;c++) {
-            const auto child = node.children[c];
-            if (!node.children[c].valid)
-              childOrder.clear(c);
-            else {
-              float dist2 = sqrDistance(child.bounds,queryPoint);
-              if (dist2 > maxQueryDistSquare) 
-                childOrder.clear(c);
-              else {
-                uint32_t payload
-                  = child.count
-                  ? ((1<<31)|(nodeID<<log_of<W>::value)|c)
-                  : child.offset;
-                childOrder.set(c,dist2,payload);
-              }
-            }
-          }
-          sort(childOrder);
-// #pragma unroll
-         for (int c=W-1;c>0;--c) {
-            uint64_t coc = childOrder.v[c];
-            if (coc != uint64_t(-1)) {
-              *stackPtr++ = coc;
-              // if (stackPtr - stackBase == stackSize)
-              //   printf("stack overrun!\n");
-            }
-          }
-          if (childOrder.v[0] == uint64_t(-1)) {
-            nodeID = -1;
-            continue;
-          }
-          nodeID = uint32_t(childOrder.v[0]);
-        }
-      
-        int c = nodeID & ((1<<log_of<W>::value)-1);
-        int n = (nodeID & 0x7fffffff)  >> log_of<W>::value;
-        int offset = bvh.nodes[n].children[c].offset;
-        int count  = bvh.nodes[n].children[c].count;
+      using Node = typename WideBVH<T,D,W>::Node;
 
-        float maxSquareRadiusFromLeaf
-          = lambdaToExecuteForEachCandidateLeaf(bvh.primIDs+offset,count);
-        maxQueryDistSquare = min(maxQueryDistSquare,maxSquareRadiusFromLeaf);
-        // for (int i=0;i<count;i++) {
-        //   int primID = bvh.primIDs[offset+i];
-        //   float dist2 = sqrDistance(dataPoints[primID],query);
-        //   if (dist2 >= maxQueryDistSquare) continue;
-        //   maxQueryDistSquare = dist2;
-        //   result             = primID;
-        // }
-        nodeID = -1;
-      }
+      auto nodeDistance = [queryPoint](const auto &node) {
+        return sqrDistance(node.bounds,queryPoint);
+      };
+      wideDevice::forEachLeaf<Node,W>(
+          lambdaToExecuteForEachCandidateLeaf,bvh.nodes,bvh.primIDs,nodeDistance,maxQueryDistSquare);
     }
 
 
@@ -492,93 +318,8 @@ namespace cuBQL {
                      bvh_t<T,D> bvh,
                      float sqrMaxSearchRadius)
     {
-      float sqrCullDist = sqrMaxSearchRadius;
-      struct StackEntry {
-        union {
-          struct {
-            uint32_t idx;
-            float    dist;
-          };
-          uint64_t forALign;
-        };
-      };
-      const int stackSize = 64;
-      StackEntry traversalStack[stackSize], *stackPtr = traversalStack;
-      typename bvh_t<T,D>::node_t::Admin node = bvh.nodes[0].admin;
-      // ------------------------------------------------------------------
-      // traverse until there's nothing left to traverse:
-      // ------------------------------------------------------------------
-      while (true) {
-
-        // ------------------------------------------------------------------
-        // traverse INNER nodes downward; breaking out if we either find
-        // a leaf within the current search radius, or found a dead-end
-        // at which we need to pop
-        // ------------------------------------------------------------------
-        while (true) {
-          if (node.count != 0)
-            // it's a boy! - seriously: this is not a inner node, step
-            // out of down-travesal and let leaf code pop in.
-            break;
-
-          uint32_t n0Idx = (uint32_t)node.offset+0;
-          uint32_t n1Idx = (uint32_t)node.offset+1;
-          typename bvh_t<T,D>::node_t &n0 = bvh.nodes[n0Idx];
-          typename bvh_t<T,D>::node_t &n1 = bvh.nodes[n1Idx];
-          float d0 = lambdaToExecuteForEachCandidateNode(n0);
-          float d1 = lambdaToExecuteForEachCandidateNode(n1);
-          if (min(d0,d1) >= sqrCullDist) {
-            // both children are too far away; this is a dead end
-            node.count = 0;
-            break;
-          }
-
-          uint32_t farID;
-          if (d0 < d1) {
-            // go left side, possibly pop right side
-            node = n0.admin;
-            farID = n1Idx;
-          } else {
-            // go left side, possibly pop right side
-            node = n1.admin;
-            farID = n0Idx;
-          }
-          float farChildDist = max(d0,d1);
-          bool  bothInRange = (farChildDist < sqrCullDist);
-          if (bothInRange) {
-            if (stackPtr >= traversalStack+stackSize) {
-              // printf("stack overflow\n");
-              return;
-            }
-            *stackPtr++ = StackEntry{ farID, farChildDist }; }
-        }
-      
-        if (node.count != 0) {
-          // we're at a valid leaf: call the lambda and see if that gave
-          // us a enw, closer cull radius
-          float leafResult
-            = lambdaToExecuteForEachCandidateLeaf(bvh.primIDs+node.offset,node.count);
-          if (leafResult < 0.f) return;
-          sqrCullDist = min(sqrCullDist,leafResult);
-        }
-        // ------------------------------------------------------------------
-        // pop next un-traversed node from stack, discarding any nodes
-        // that are more distant than whatever query radius we now have
-        // ------------------------------------------------------------------
-        while (true) {
-          if (stackPtr == traversalStack)
-            return;
-          StackEntry fromStack = *--stackPtr;
-          if (fromStack.dist <= sqrCullDist) {
-            node = bvh.nodes[fromStack.idx].admin;
-            // found one!
-            break;
-          }
-          // discard this one, it's too far away (apparently the search
-          // radius has shrunk since we pushed this node
-          continue;
-        }
-      }
+      device::forEachLeaf(
+          lambdaToExecuteForEachCandidateLeaf,bvh.nodes,bvh.primIDs,lambdaToExecuteForEachCandidateNode,sqrMaxSearchRadius);
     }
 
     /*! performs a 'shrinking radius (primitive-)query', which iterate
@@ -734,4 +475,4 @@ namespace cuBQL {
   
     
   } // ::cuBQL::shrinkingRadiusQuery
-} // ::cuBQL 
+} // ::cuBQL
