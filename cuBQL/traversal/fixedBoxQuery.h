@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "cuBQL/traversal/fixedAnyShapeQuery_device.h"
+
 #include "cuBQL/traversal/fixedAnyShapeQuery.h"
 
 namespace cuBQL {
@@ -66,77 +68,9 @@ namespace cuBQL {
                      const box3f queryBox,
                      bool dbg)
     {
-      bvh3f::node_t::Admin traversalStack[64], *stackPtr = traversalStack;
-      bvh3f::node_t::Admin node = bvh.nodes[0].admin;
-      // ------------------------------------------------------------------
-      // traverse until there's nothing left to traverse:
-      // ------------------------------------------------------------------
-      // if (dbg) dout << "fixedBoxQuery::traverse" << endl;
-      while (true) {
-
-        // ------------------------------------------------------------------
-        // traverse INNER nodes downward; breaking out if we either find
-        // a leaf within the current search radius, or found a dead-end
-        // at which we need to pop
-        // ------------------------------------------------------------------
-        while (true) {
-          if (node.count != 0)
-            // it's a boy! - seriously: this is not a inner node, step
-            // out of down-travesal and let leaf code pop in.
-            break;
-
-          uint32_t n0Idx = (uint32_t)node.offset+0;
-          uint32_t n1Idx = (uint32_t)node.offset+1;
-          bvh3f::node_t n0 = bvh.nodes[n0Idx];
-          bvh3f::node_t n1 = bvh.nodes[n1Idx];
-          bool o0 = queryBox.overlaps(n0.bounds);
-          bool o1 = queryBox.overlaps(n1.bounds);
-
-          // if (dbg) {
-          //   dout << "at node " << node.offset << endl;
-          //   dout << "w/ query box " << queryBox << endl;
-          //   dout << "  " << n0.bounds << " -> " << (int)o0 << endl;
-          //   dout << "  " << n1.bounds << " -> " << (int)o1 << endl;
-          // }
-          
-          if (o0) {
-            if (o1) {
-              *stackPtr++ = n1.admin;
-            } else {
-            }
-            node = n0.admin;
-          } else {
-            if (o1) {
-              node = n1.admin;
-            } else {
-              // both children are too far away; this is a dead end
-              node.count = 0;
-              break;
-            }
-          }
-        }
-
-        // if (dbg)
-        //   dout << "at leaf ofs " << (int)node.offset << " cnt " << node.count << endl;
-        if (node.count != 0) {
-          // we're at a valid leaf: call the lambda and see if that gave
-          // us a enw, closer cull radius
-          int leafResult
-            = lambdaToCallOnEachLeaf(bvh.primIDs+node.offset,(uint32_t)node.count);
-          // if (dbg)
-          //   dout << "leaf returned " << leafResult << endl;
-          if (leafResult == CUBQL_TERMINATE_TRAVERSAL)
-            return;
-        }
-        // ------------------------------------------------------------------
-        // pop next un-traversed node from stack, discarding any nodes
-        // that are more distant than whatever query radius we now have
-        // ------------------------------------------------------------------
-        // if (dbg) dout << "rem stack depth " << (stackPtr-traversalStack) << endl;
-        if (stackPtr == traversalStack)
-          return;
-        node = *--stackPtr;
-      }
+      auto overlaps = [queryBox](const auto &node) { return queryBox.overlaps(node.bounds); };
+      fixedAnyShapeQuery::device::forEachLeaf(
+          lambdaToCallOnEachLeaf,bvh.nodes,bvh.primIDs,overlaps);
     }
 
     template<typename T, int D, typename Lambda>
