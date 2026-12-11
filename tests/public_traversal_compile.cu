@@ -7,6 +7,7 @@
 #include "cuBQL/traversal/fixedBoxQuery.h"
 #include "cuBQL/traversal/fixedRadiusQuery.h"
 #include "cuBQL/traversal/shrinkingRadiusQuery.h"
+#include "cuBQL/traversal/rayQueries.h"
 
 template<typename BVH>
 __device__ void instantiate(BVH bvh, unsigned int *count)
@@ -18,6 +19,9 @@ __device__ void instantiate(BVH bvh, unsigned int *count)
   cuBQL::fixedBoxQuery::forEachPrim(
       visit,bvh,cuBQL::box3f(cuBQL::vec3f(-1),cuBQL::vec3f(1)));
   cuBQL::shrinkingRadiusQuery::forEachPrim(shrink,bvh,cuBQL::vec3f(0),10.f);
+  cuBQL::ray3f ray(cuBQL::vec3f(0),cuBQL::vec3f(1,0,0),0,10);
+  cuBQL::fixedRayQuery::forEachPrim(visit,bvh,ray);
+  cuBQL::shrinkingRayQuery::forEachPrim(shrink,bvh,ray);
 }
 
 extern "C" __global__ void binary_public_probe(cuBQL::bvh3f bvh, unsigned int *count)
@@ -27,6 +31,8 @@ extern "C" __global__ void binary_public_probe(cuBQL::bvh3f bvh, unsigned int *c
     atomicAdd(count,1u); return CUBQL_CONTINUE_TRAVERSAL;
   };
   cuBQL::fixedRadiusQuery::forEachPrim(visit,bvh,cuBQL::vec3f(0),10.f);
+  cuBQL::fixedRayQuery::forEachPrim(
+      visit,bvh,cuBQL::AxisAlignedRay<0,1>(cuBQL::vec3f(0),0,10));
 }
 
 extern "C" __global__ void wide2_public_probe(
