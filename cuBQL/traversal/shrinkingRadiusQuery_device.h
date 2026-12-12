@@ -43,6 +43,16 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
 #endif
 }
 
+      // Keep native reads as direct field loads. Alternate layouts supply
+      // the same operations on their own metadata representation.
+      template<typename Node> struct NativeAdmin {
+        using Admin = typename Node::Admin;
+        CUBQL_DEVICE_CORE_CALLABLE Admin operator()(const Node &node) const { return node.admin; }
+        CUBQL_DEVICE_CORE_CALLABLE static auto offset(const Admin &node) { return node.offset; }
+        CUBQL_DEVICE_CORE_CALLABLE static auto count(const Admin &node) { return node.count; }
+        CUBQL_DEVICE_CORE_CALLABLE static void clearCount(Admin &node) { node.count = 0; }
+      };
+
       /*! Iterate over candidate leaves in a binary cuBQL BVH while the
         callback shrinks the squared search radius. Node provides the native
         Node::Admin type and admin.offset/admin.count fields. The distance
@@ -53,11 +63,11 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
           float sqrDistance(const Node &node);
           float perLeaf(const uint32_t *primIDs, uint32_t count);
       */
-      template<typename Node, typename NodeLambda, typename LeafLambda>
+      template<typename Node, typename NodeLambda, typename LeafLambda, typename Access = NativeAdmin<Node>>
       CUBQL_DEVICE_CORE_CALLABLE inline void forEachLeaf(const LeafLambda &lambdaToExecuteForEachCandidateLeaf, Node *nodes,
                                                           const uint32_t *primIDs,
                                                           const NodeLambda &lambdaToExecuteForEachCandidateNode,
-                                                          float sqrMaxSearchRadius)
+                                                          float sqrMaxSearchRadius, const Access &admin = {})
       {
       float sqrCullDist = sqrMaxSearchRadius;
       // Preserve upstream's 8-byte layout without its anonymous union,
@@ -68,7 +78,7 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
       };
       const int stackSize = 64;
       StackEntry traversalStack[stackSize], *stackPtr = traversalStack;
-      typename Node::Admin node = nodes[0].admin;
+      auto node = admin(nodes[0]);
       // ------------------------------------------------------------------
       // traverse until there's nothing left to traverse:
       // ------------------------------------------------------------------
@@ -80,31 +90,31 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
         // at which we need to pop
         // ------------------------------------------------------------------
         while (true) {
-          if (node.count != 0)
+          if (Access::count(node) != 0)
             // it's a boy! - seriously: this is not a inner node, step
             // out of down-travesal and let leaf code pop in.
             break;
 
-          uint32_t n0Idx = (uint32_t)node.offset+0;
-          uint32_t n1Idx = (uint32_t)node.offset+1;
+          uint32_t n0Idx = (uint32_t)Access::offset(node)+0;
+          uint32_t n1Idx = (uint32_t)Access::offset(node)+1;
           Node &n0 = nodes[n0Idx];
           Node &n1 = nodes[n1Idx];
           float d0 = lambdaToExecuteForEachCandidateNode(n0);
           float d1 = lambdaToExecuteForEachCandidateNode(n1);
           if (min(d0,d1) >= sqrCullDist) {
             // both children are too far away; this is a dead end
-            node.count = 0;
+            Access::clearCount(node);
             break;
           }
 
           uint32_t farID;
           if (d0 < d1) {
             // go left side, possibly pop right side
-            node = n0.admin;
+            node = admin(n0);
             farID = n1Idx;
           } else {
             // go left side, possibly pop right side
-            node = n1.admin;
+            node = admin(n1);
             farID = n0Idx;
           }
           float farChildDist = max(d0,d1);
@@ -116,11 +126,11 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
             *stackPtr++ = StackEntry{ farID, farChildDist }; }
         }
 
-        if (node.count != 0) {
+        if (Access::count(node) != 0) {
           // we're at a valid leaf: call the lambda and see if that gave
           // us a enw, closer cull radius
           float leafResult
-            = lambdaToExecuteForEachCandidateLeaf(primIDs+node.offset,node.count);
+            = lambdaToExecuteForEachCandidateLeaf(primIDs+Access::offset(node),Access::count(node));
           if (leafResult < 0.f) return;
           sqrCullDist = min(sqrCullDist,leafResult);
         }
@@ -133,7 +143,7 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
             return;
           StackEntry fromStack = *--stackPtr;
           if (fromStack.dist <= sqrCullDist) {
-            node = nodes[fromStack.idx].admin;
+            node = admin(nodes[fromStack.idx]);
             // found one!
             break;
           }
@@ -145,8 +155,8 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
     }
 
       // Primitive expansion shares the leaf traversal; no second BVH walk.
-      template<typename Node, typename NodeLambda, typename Lambda>
-      CUBQL_DEVICE_CORE_CALLABLE inline void forEachPrim(const Lambda &perPrim, Node *nodes, const uint32_t *primIDs, const NodeLambda &sqrDistance, float sqrMaxSearchRadius)
+      template<typename Node, typename NodeLambda, typename Lambda, typename Access = NativeAdmin<Node>>
+      CUBQL_DEVICE_CORE_CALLABLE inline void forEachPrim(const Lambda &perPrim, Node *nodes, const uint32_t *primIDs, const NodeLambda &sqrDistance, float sqrMaxSearchRadius, const Access &admin = {})
       {
         auto perLeaf = [&](const uint32_t *leafPrims, uint32_t count) {
           float result = sqrMaxSearchRadius;
@@ -158,7 +168,7 @@ CUBQL_DEVICE_CORE_CALLABLE inline T max(T a, T b)
           return result;
         };
         ::cuBQL::shrinkingRadiusQuery::device::forEachLeaf(
-            perLeaf,nodes,primIDs,sqrDistance,sqrMaxSearchRadius);
+            perLeaf,nodes,primIDs,sqrDistance,sqrMaxSearchRadius,admin);
       }
 
     } // ::cuBQL::shrinkingRadiusQuery::device
