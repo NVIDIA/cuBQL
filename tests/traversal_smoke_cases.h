@@ -20,6 +20,8 @@
 #define TEST_CALLABLE
 #endif
 
+namespace layout_adapter_tests { TEST_CALLABLE int run(); }
+
 namespace traversal_smoke_tests {
 
 // Test node types and callback recording.
@@ -312,7 +314,9 @@ TEST_CALLABLE int run()
   failures += wideCases<4, double>() != 0;
   failures += wideCases<8, double>() != 0;
 
+  failures += layout_adapter_tests::run() != 0;
   return failures;
 }
 }
+#include "layout_adapter_cases.h"
 #undef TEST_CALLABLE

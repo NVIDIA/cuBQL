@@ -74,6 +74,10 @@ def main():
             for header in (root / "cuBQL/traversal").glob("*_device.h"):
                 shutil.copyfile(header, traversal / header.name)
             shutil.copyfile(root / "tests/traversal_smoke_cases.h", native / "traversal_smoke_cases.h")
+            adapter = root / "cuBQL/traversal/shrinkingRadiusQuery_layout.h"
+            shutil.copyfile(adapter, traversal / adapter.name)
+            cases = root / "tests/layout_adapter_cases.h"
+            shutil.copyfile(cases, native / cases.name)
             (native / "builtin.h").write_text(
                 f'#include "{builtin.resolve().as_posix()}"\n', encoding="utf-8")
             source = work / "warp_no_crt.cu"
