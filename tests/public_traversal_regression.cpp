@@ -4,6 +4,7 @@
 #include "cuBQL/traversal/fixedBoxQuery.h"
 #include "cuBQL/traversal/fixedRadiusQuery.h"
 #include "cuBQL/traversal/shrinkingRadiusQuery.h"
+#include "cuBQL/traversal/shrinkingRadiusQuery_layout.h"
 #include "cuBQL/traversal/rayQueries.h"
 #include <cstdio>
 #include <vector>
@@ -117,6 +118,45 @@ template<int W> void wide()
   }
 }
 
+// Change only the entry point: both calls read the exact same native node and
+// primitive-ID buffers and use the same distance and visit callback objects.
+// The no-CRT smoke suite separately tests a non-native packed layout.
+static void sameBufferRadiusAdapter(bvh3f bvh, int trial)
+{
+  const vec3f point(float(trial % 3),0,0);
+  const float radius = float(trial % 11);
+  auto distance = [&](const bvh3f::Node &node) {
+    return sqrDistance(node.bounds,point);
+  };
+  auto readAdmin = [](const bvh3f::Node &node) {
+    return node.admin.offsetAndCountBits;
+  };
+  for (bool stop : {false,true}) {
+    const float nextRadius = stop ? -1.f : 0.25f;
+    std::vector<unsigned int> trace, expected;
+    auto leaf = [&](const uint32_t *ids, uint32_t count) {
+      trace.push_back(unsigned(ids-bvh.primIDs));
+      trace.push_back(count);
+      return nextRadius;
+    };
+    auto prim = [&](uint32_t id) {
+      trace.push_back(id);
+      return nextRadius;
+    };
+    shrinkingRadiusQuery::device::forEachLeaf(leaf,bvh.nodes,bvh.primIDs,distance,radius);
+    expected.swap(trace);
+    shrinkingRadiusQuery::layout::forEachLeaf(leaf,bvh.nodes,bvh.primIDs,readAdmin,distance,radius);
+    compare("same-buffer radius adapter leaf slices",expected,trace);
+
+    trace.clear();
+    expected.clear();
+    shrinkingRadiusQuery::device::forEachPrim(prim,bvh.nodes,bvh.primIDs,distance,radius);
+    expected.swap(trace);
+    shrinkingRadiusQuery::layout::forEachPrim(prim,bvh.nodes,bvh.primIDs,readAdmin,distance,radius);
+    compare("same-buffer radius adapter primitive visits",expected,trace);
+  }
+}
+
 static void binary()
 {
   bvh3f::Node nodes[4] = {};
@@ -131,6 +171,7 @@ static void binary()
       nodes[2+c].admin.offset = 2*c; nodes[2+c].admin.count = 2;
     }
     queries(bvh,trial);
+    sameBufferRadiusAdapter(bvh,trial);
     std::vector<unsigned int> a,b;
     auto leaf = [&](const uint32_t *p, size_t n) {
       for (size_t i = 0; i < n; ++i) a.push_back(p[i]);
