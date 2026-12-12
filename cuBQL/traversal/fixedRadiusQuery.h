@@ -14,6 +14,7 @@
 
 #include <cuBQL/math/conservativeDistances.h>
 #include <cuBQL/traversal/fixedAnyShapeQuery.h>
+#include "cuBQL/traversal/fixedAnyShapeQuery_device.h"
 
 namespace cuBQL {
   namespace fixedRadiusQuery {
@@ -117,74 +118,11 @@ namespace cuBQL {
                      T queryBallRadiusSquare,
                      bool dbg)
     {
-      const int stackSize = 64;
-      typename bvh_t<T, D>::node_t::Admin traversalStack[stackSize], *stackPtr = traversalStack;
-      typename bvh_t<T,D>::node_t::Admin node = bvh.nodes[0].admin;
-      // ------------------------------------------------------------------
-      // traverse until there's nothing left to traverse:
-      // ------------------------------------------------------------------
-      while (true) {
-
-        // ------------------------------------------------------------------
-        // traverse INNER nodes downward; breaking out if we either find
-        // a leaf within the current search radius, or found a dead-end
-        // at which we need to pop
-        // ------------------------------------------------------------------
-        while (true) {
-          if (node.count != 0)
-            // it's a boy! - seriously: this is not a inner node, step
-            // out of down-travesal and let leaf code pop in.
-            break;
-
-          uint32_t n0Idx = (uint32_t)node.offset+0;
-          uint32_t n1Idx = (uint32_t)node.offset+1;
-          typename bvh_t<T,D>::node_t n0 = bvh.nodes[n0Idx];
-          typename bvh_t<T,D>::node_t n1 = bvh.nodes[n1Idx];
-          float d0 = fSqrDistance_rd(queryBallCenter,n0.bounds);
-          float d1 = fSqrDistance_rd(queryBallCenter,n1.bounds);
-          bool o0 = (d0 < queryBallRadiusSquare);
-          bool o1 = (d1 < queryBallRadiusSquare);
-
-          // if (dbg) {
-          //   dout << "at node " << node.offset << endl;
-          //   dout << "w/ query ball " << queryBallCenter << "," << queryBallRadiusSquare << endl;
-          //   dout << "  " << n0.bounds << " -> " << (int)o0 << endl;
-          //   dout << "  " << n1.bounds << " -> " << (int)o1 << endl;
-          // }
-          
-          if (o0) {
-            if (o1) {
-              *stackPtr++ = n1.admin;
-            } else {
-            }
-            node = n0.admin;
-          } else {
-            if (o1) {
-              node = n1.admin;
-            } else {
-              // both children are too far away; this is a dead end
-              node.count = 0;
-              break;
-            }
-          }
-        }
-      
-        if (node.count != 0) {
-          // we're at a valid leaf: call the lambda and see if that gave
-          // us a enw, closer cull radius
-          int leafResult
-            = lambdaToCallForEachLeaf(bvh.primIDs+node.offset,(uint32_t)node.count);
-          if (leafResult == CUBQL_TERMINATE_TRAVERSAL)
-            return;
-        }
-        // ------------------------------------------------------------------
-        // pop next un-traversed node from stack, discarding any nodes
-        // that are more distant than whatever query radius we now have
-        // ------------------------------------------------------------------
-        if (stackPtr == traversalStack)
-          return;
-        node = *--stackPtr;
-      }
+      using Node = typename bvh_t<T,D>::Node;
+      auto overlaps = [queryBallCenter,queryBallRadiusSquare](const Node &node) {
+        return fSqrDistance_rd(queryBallCenter,node.bounds) < queryBallRadiusSquare;
+      };
+      fixedAnyShapeQuery::device::forEachLeaf(lambdaToCallForEachLeaf,bvh.nodes,bvh.primIDs,overlaps);
     }
     
     /*! This query finds all *primitives* that are possibly within a

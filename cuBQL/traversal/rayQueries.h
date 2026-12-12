@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include "cuBQL/traversal/shrinkingRayQuery_device.h"
+#include "cuBQL/traversal/wideShrinkingRayQuery_device.h"
+#include "cuBQL/traversal/twoLevelShrinkingRayQuery_device.h"
+
 #include "cuBQL/math/vec.h"
 #include "cuBQL/math/box.h"
 #include "cuBQL/math/Ray.h"
@@ -174,7 +178,7 @@ namespace cuBQL {
 
   template<typename T>
   inline __cubql_both
-  bool rayIntersectsBox(ray_t<T> ray, box_t<T,3> box// , bool dbg=false
+  bool rayIntersectsBox(ray_t<T> ray, box_t<T,3> box
                         )
   {
     using vec3 = vec_t<T,3>;
@@ -185,8 +189,6 @@ namespace cuBQL {
     vec3 fr = max(lo,hi);
     T tin  = max(ray.tMin,reduce_max(nr));
     T tout = min(ray.tMax,reduce_min(fr));
-    // if (dbg)
-    //   dout << "ray overlap " << tin << " " << tout << "\n";
     return tin <= tout;
   }
 
@@ -218,13 +220,6 @@ namespace cuBQL {
     T tin  = max(ray.tMin,reduce_max(nr));
     T tout = min(ray.tMax,reduce_min(fr));
     ret_t0 = tin;
-    // if (dbg) {
-    //   dout << "lo " << lo << "\n";
-    //   dout << "hi " << hi << "\n";
-    //   dout << "nr " << nr << "\n";
-    //   dout << "fr " << fr << "\n";
-    //   dout << "ray overlap " << tin << " " << tout << "\n";
-    // }
     return tin <= tout;
   }
 
@@ -241,7 +236,6 @@ namespace cuBQL {
     vec3f A = ray.origin + ray.tMin * ray.direction();
     vec3f B = ray.origin + ray.tMax * ray.direction();
     box3f rayAsBox { min(A,B), max(A,B) };
-    // if (dbg) dout << "asbox " << rayAsBox << dout.endl;
     cuBQL::fixedBoxQuery::forEachLeaf(lambdaToExecuteForEachCandidate,bvh,rayAsBox,dbg);
   }
 
@@ -259,10 +253,9 @@ namespace cuBQL {
        and return the minimum culling distance returned by any of
        the per-prim lambdas */
     auto leafCode
-      = [lambdaToExecuteForEachCandidate,dbg](const uint32_t *leafPrims,
+      = [lambdaToExecuteForEachCandidate](const uint32_t *leafPrims,
                                               size_t numPrims)->int
       {
-        // if (dbg) dout << "fixedRayQuery::forEachPrim leaf " << numPrims << endl;
         for (int i=0;i<numPrims;i++) 
           if (lambdaToExecuteForEachCandidate(leafPrims[i])
               == CUBQL_TERMINATE_TRAVERSAL)
@@ -279,93 +272,13 @@ namespace cuBQL {
                                   cuBQL::ray_t<T>   ray,
                                   bool dbg)
   {
-    using node_t = typename BinaryBVH<T,3>::node_t;
-    using node_admin_t = typename node_t::Admin;
-    enum { stackDepth = 64 };
-    struct StackEntry {
-      uint32_t idx;
+    using Node = typename BinaryBVH<T,3>::Node;
+
+    auto overlaps = [ray](const Node &node) {
+      return rayIntersectsBox(ray,node.bounds);
     };
-    node_admin_t traversalStack[stackDepth], *stackPtr = traversalStack;
-    node_admin_t node = bvh.nodes[0].admin;
-    // ------------------------------------------------------------------
-    // traverse until there's nothing left to traverse:
-    // ------------------------------------------------------------------
-    while (true) {
-
-      // ------------------------------------------------------------------
-      // traverse INNER nodes downward; breaking out if we either find
-      // a leaf within the current search radius, or found a dead-end
-      // at which we need to pop
-      // ------------------------------------------------------------------
-      while (true) {
-        if (node.count != 0)
-          // it's a boy! - seriously: this is not a inner node, step
-          // out of down-travesal and let leaf code pop in.
-          break;
-
-        uint32_t n0Idx = (uint32_t)node.offset+0;
-        uint32_t n1Idx = (uint32_t)node.offset+1;
-        node_t n0 = bvh.nodes[n0Idx];
-        node_t n1 = bvh.nodes[n1Idx];
-        bool o0 = rayIntersectsBox(ray,n0.bounds);
-        bool o1 = rayIntersectsBox(ray,n1.bounds);
-        if (o0) {
-          if (o1) {
-            *stackPtr++ = n1.admin;
-          } else {
-          }
-          node = n0.admin;
-        } else {
-          if (o1) {
-            node = n1.admin;
-          } else {
-            // both children are too far away; this is a dead end
-            node.count = 0;
-            break;
-          }
-        }
-      }
-
-      if (node.count != 0) {
-        // we're at a valid leaf: call the lambda and see if that gave
-        // us a enw, closer cull radius
-        int leafResult
-          = lambdaToCallOnEachLeaf(bvh.primIDs+node.offset,node.count);
-        if (leafResult == CUBQL_TERMINATE_TRAVERSAL)
-          return;
-      }
-      // ------------------------------------------------------------------
-      // pop next un-traversed node from stack, discarding any nodes
-      // that are more distant than whatever query radius we now have
-      // ------------------------------------------------------------------
-      if (stackPtr == traversalStack)
-        return;
-      node = *--stackPtr;
-    }
-  }
-
-  template<int N>
-  struct ChildOrder {
-    inline __cubql_both void clear(int i) { v[i] = (uint64_t)-1; }
-    inline __cubql_both void set(int i, float dist, uint32_t payload) {
-        v[i] = (uint64_t(__float_as_int(dist)) << 32) | payload;
-    }
-    uint64_t v[N];
-  };
-
-  template<int N>
-  inline __cubql_both void sort(ChildOrder<N>& children)
-  {
-#pragma unroll
-      for (int i = N - 1; i > 0; --i) {
-#pragma unroll
-          for (int j = 0; j < i; j++) {
-              uint64_t c0 = children.v[j + 0];
-              uint64_t c1 = children.v[j + 1];
-              children.v[j + 0] = min(c0, c1);
-              children.v[j + 1] = max(c0, c1);
-          }
-      }
+    fixedAnyShapeQuery::device::forEachLeaf(
+        lambdaToCallOnEachLeaf,bvh.nodes,bvh.primIDs,overlaps);
   }
 
   template<typename Lambda, typename T, int W>
@@ -375,82 +288,16 @@ namespace cuBQL {
                                   cuBQL::ray_t<T> ray,
                                   bool dbg)
   {
-      using node_t = typename WideBVH<T, 3, W>::node_t;
-
-      int traversalStack[64], * stackPtr = traversalStack;
-      int nodeID = 0;
-
-      if (ray.direction.x == (T)0) ray.direction.x = T(1e-20);
-      if (ray.direction.y == (T)0) ray.direction.y = T(1e-20);
-      if (ray.direction.z == (T)0) ray.direction.z = T(1e-20);
-      vec_t<T, 3> rcp_dir = rcp(ray.direction);
-
-      ChildOrder<W> childOrder;
-
-      // ------------------------------------------------------------------
-      // traverse until there's nothing left to traverse:
-      // ------------------------------------------------------------------
-      while (true) {
-          while (true) {
-              while (nodeID == -1) {
-                  if (stackPtr == traversalStack)
-                      return;
-                  nodeID = *--stackPtr;
-                  // pop....
-              }
-              if (nodeID & (1 << 31))
-                  break;
-
-              node_t const& node = bvh.nodes[nodeID];
-#pragma unroll
-              for (int c = 0; c < W; c++) {
-                  const auto child = node.children[c];
-                  if (!node.children[c].valid)
-                      childOrder.clear(c);
-                  else {
-                      T dist2;
-                      bool o = rayIntersectsBox(dist2, ray, rcp_dir, node.children[c].bounds);
-                      if (!o)
-                          childOrder.clear(c);
-                      else {
-                          uint32_t payload = child.count ?
-                              ((1 << 31) | (nodeID << log_of<W>::value) | c) : child.offset;
-                          childOrder.set(c, dist2, payload);
-                      }
-                  }
-              }
-              sort(childOrder);
-#pragma unroll
-              for (int c = W - 1; c > 0; --c) {
-                  uint64_t coc = childOrder.v[c];
-                  if (coc != uint64_t(-1)) {
-                      *stackPtr++ = coc;
-                      // if (stackPtr - stackBase == stackSize)
-                      //   printf("stack overrun!\n");
-                  }
-              }
-              if (childOrder.v[0] == uint64_t(-1)) {
-                  nodeID = -1;
-                  continue;
-              }
-              nodeID = uint32_t(childOrder.v[0]);
-          }
-
-          int c = nodeID & ((1 << log_of<W>::value) - 1);
-          int n = (nodeID & 0x7fffffff) >> log_of<W>::value;
-          int offset = bvh.nodes[n].children[c].offset;
-          int count = bvh.nodes[n].children[c].count;
-
-          if (count != 0) {
-              // we're at a valid leaf: call the lambda and see if that gave
-              // us a new, closer cull radius
-              int leafResult
-                  = lambdaToCallOnEachLeaf(bvh.primIDs + offset, count);
-              if (leafResult == CUBQL_TERMINATE_TRAVERSAL)
-                  return;
-          }
-          nodeID = -1;
-      }
+    using Node = typename WideBVH<T,3,W>::Node;
+    if (ray.direction.x == (T)0) ray.direction.x = T(1e-20);
+    if (ray.direction.y == (T)0) ray.direction.y = T(1e-20);
+    if (ray.direction.z == (T)0) ray.direction.z = T(1e-20);
+    vec_t<T,3> rcp_dir = rcp(ray.direction);
+    auto intersect = [&](const auto &node, T &distance) {
+      return rayIntersectsBox(distance,ray,rcp_dir,node.bounds);
+    };
+    shrinkingRayQuery::wideDevice::forEachLeaf<Node,W,T>(
+        lambdaToCallOnEachLeaf,bvh.nodes,bvh.primIDs,intersect);
   }
 
   /*! this query assumes lambads that return CUBQL_CONTINUE_TRAVERSAL
@@ -467,10 +314,9 @@ namespace cuBQL {
        and return the minimum culling distance returned by any of
        the per-prim lambdas */
     auto leafCode
-      = [lambdaToExecuteForEachCandidate,dbg](const uint32_t *leafPrims,
+      = [lambdaToExecuteForEachCandidate](const uint32_t *leafPrims,
                                               size_t numPrims)->int
       {
-        // if (dbg) dout << "fixedRayQuery::forEachPrim leaf " << numPrims << endl;
         for (int i=0;i<numPrims;i++) 
           if (lambdaToExecuteForEachCandidate(leafPrims[i])
               == CUBQL_TERMINATE_TRAVERSAL)
@@ -487,96 +333,20 @@ namespace cuBQL {
                                        ray_t<T> ray,
                                        bool dbg)
   {
-    using scalar_t = T;
-    using node_t = typename BinaryBVH<T, 3>::node_t;
-    using node_admin_t = typename node_t::Admin;
-    struct StackEntry {
-      uint32_t idx;
-    };
-    enum { stackDepth = 64 };
-    node_admin_t traversalStack[stackDepth], *stackPtr = traversalStack;
-    node_admin_t node = bvh.nodes[0].admin;
-#if CUBQL_DIST_STACK
-    T distStack[stackDepth], *distStackPtr = distStack;
-#endif
-
     if (ray.direction.x == (T)0) ray.direction.x = T(1e-20);
     if (ray.direction.y == (T)0) ray.direction.y = T(1e-20);
     if (ray.direction.z == (T)0) ray.direction.z = T(1e-20);
     vec_t<T,3> rcp_dir = rcp(ray.direction);
-      
-    // ------------------------------------------------------------------
-    // traverse until there's nothing left to traverse:
-    // ------------------------------------------------------------------
-    while (true) {
-
-      // ------------------------------------------------------------------
-      // traverse INNER nodes downward; breaking out if we either find
-      // a leaf within the current search radius, or found a dead-end
-      // at which we need to pop
-      // ------------------------------------------------------------------
-      while (true) {
-        if (node.count != 0)
-          // it's a boy! - seriously: this is not a inner node, step
-          // out of down-travesal and let leaf code pop in.
-          break;
-
-        uint32_t n0Idx = (uint32_t)node.offset+0;
-        uint32_t n1Idx = (uint32_t)node.offset+1;
-        node_t n0 = bvh.nodes[n0Idx];
-        node_t n1 = bvh.nodes[n1Idx];
-        T node_t0 = 0.f, node_t1 = 0.f;
-        bool o0 = rayIntersectsBox(node_t0,ray,rcp_dir,n0.bounds);
-        bool o1 = rayIntersectsBox(node_t1,ray,rcp_dir,n1.bounds);
-
-        if (o0) {
-          if (o1) {
-            *stackPtr++
-              = (node_t0 < node_t1) ? n1.admin : n0.admin;
-#if CUBQL_DIST_STACK
-            *distStackPtr++
-              = (node_t0 < node_t1) ? node_t1 : node_t0;
-#endif
-            node = (node_t0 < node_t1) ? n0.admin : n1.admin;
-          } else {
-            node = n0.admin;
-          }
-        } else {
-          if (o1) {
-            node = n1.admin;
-          } else {
-            // both children are too far away; this is a dead end
-            node.count = 0;
-            break;
-          }
-        }
-      }
-
-      if (node.count != 0) {
-        // we're at a valid leaf: call the lambda and see if that gave
-        // us a enw, closer cull radius
-        ray.tMax
-          = lambdaToCallOnEachLeaf(bvh.primIDs+node.offset,node.count);
-      }
-      // ------------------------------------------------------------------
-      // pop next un-traversed node from stack, discarding any nodes
-      // that are more distant than whatever query radius we now have
-      // ------------------------------------------------------------------
-
-      while (true) {
-        if (stackPtr == traversalStack)
-          return ray.tMax;
-#if CUBQL_DIST_STACK
-        scalar_t tFromStack = *--distStackPtr;
-        if (tFromStack >= ray.tMax) {
-          --stackPtr;
-          continue;
-        }
-#endif
-        node = *--stackPtr;
-        break;
-      }
-    }
+    auto intersect = [&](const auto &node, T &distance) {
+      return rayIntersectsBox(distance,ray,rcp_dir,node.bounds);
+    };
+    auto perLeaf = [&](const uint32_t *primIDs, auto count) {
+      ray.tMax = lambdaToCallOnEachLeaf(primIDs,count);
+      return ray.tMax;
+    };
+    shrinkingRayQuery::device::forEachLeaf(
+        perLeaf,bvh.nodes,bvh.primIDs,intersect,ray.tMax);
+    return (float)ray.tMax;
   }
 
   template<typename Lambda, typename T, int W>
@@ -586,81 +356,21 @@ namespace cuBQL {
                                        ray_t<T> ray,
                                        bool dbg)
   {
-    using node_t = typename WideBVH<T, 3, W>::node_t;
-
-      int traversalStack[64], * stackPtr = traversalStack;
-      int nodeID = 0;
-
-      if (ray.direction.x == (T)0) ray.direction.x = T(1e-20);
-      if (ray.direction.y == (T)0) ray.direction.y = T(1e-20);
-      if (ray.direction.z == (T)0) ray.direction.z = T(1e-20);
-      vec_t<T, 3> rcp_dir = rcp(ray.direction);
-
-      ChildOrder<W> childOrder;
-
-      // ------------------------------------------------------------------
-      // traverse until there's nothing left to traverse:
-      // ------------------------------------------------------------------
-      while (true) {
-          while (true) {
-              while (nodeID == -1) {
-                  if (stackPtr == traversalStack)
-                      return ray.tMax;
-                  nodeID = *--stackPtr;
-                  // pop....
-              }
-              if (nodeID & (1 << 31))
-                  break;
-
-              node_t const& node = bvh.nodes[nodeID];
-#pragma unroll
-              for (int c = 0; c < W; c++) {
-                  const auto child = node.children[c];
-                  if (!node.children[c].valid)
-                      childOrder.clear(c);
-                  else {
-                      T dist2;
-                      bool o = rayIntersectsBox(dist2, ray, rcp_dir, node.children[c].bounds);
-                      if (!o)
-                          childOrder.clear(c);
-                      else {
-                          uint32_t payload = child.count ?
-                              ((1 << 31) | (nodeID << log_of<W>::value) | c) : child.offset;
-                          childOrder.set(c, dist2, payload);
-                      }
-                  }
-              }
-              sort(childOrder);
-#pragma unroll
-              for (int c = W - 1; c > 0; --c) {
-                  uint64_t coc = childOrder.v[c];
-                  if (coc != uint64_t(-1)) {
-                      *stackPtr++ = coc;
-                      // if (stackPtr - stackBase == stackSize)
-                      //   printf("stack overrun!\n");
-                  }
-              }
-              if (childOrder.v[0] == uint64_t(-1)) {
-                  nodeID = -1;
-                  continue;
-              }
-              nodeID = uint32_t(childOrder.v[0]);
-          }
-
-          int c = nodeID & ((1 << log_of<W>::value) - 1);
-          int n = (nodeID & 0x7fffffff) >> log_of<W>::value;
-          int offset = bvh.nodes[n].children[c].offset;
-          int count = bvh.nodes[n].children[c].count;
-
-          if (count != 0) {
-              // we're at a valid leaf: call the lambda and see if that gave
-              // us a new, closer cull radius
-              ray.tMax
-                  = lambdaToCallOnEachLeaf(bvh.primIDs + offset, count);
-          }
-          nodeID = -1;
-      }
-      return T(CUBQL_INF);
+    using Node = typename WideBVH<T,3,W>::Node;
+    if (ray.direction.x == (T)0) ray.direction.x = T(1e-20);
+    if (ray.direction.y == (T)0) ray.direction.y = T(1e-20);
+    if (ray.direction.z == (T)0) ray.direction.z = T(1e-20);
+    vec_t<T,3> rcp_dir = rcp(ray.direction);
+    auto intersect = [&](const auto &node, T &distance) {
+      return rayIntersectsBox(distance,ray,rcp_dir,node.bounds);
+    };
+    auto perLeaf = [&](const uint32_t *primIDs, auto count) {
+      ray.tMax = lambdaToCallOnEachLeaf(primIDs,count);
+      return CUBQL_CONTINUE_TRAVERSAL;
+    };
+    shrinkingRayQuery::wideDevice::forEachLeaf<Node,W,T>(
+        perLeaf,bvh.nodes,bvh.primIDs,intersect);
+    return (float)ray.tMax;
   }
 
   template<typename Lambda, typename bvh_t, typename T>
@@ -670,7 +380,7 @@ namespace cuBQL {
                                       ray_t<T> &ray,
                                       bool dbg)
   {
-    auto perLeaf = [dbg,bvh,&ray,lambdaToExecuteForEachCandidate]
+    auto perLeaf = [bvh,&ray,lambdaToExecuteForEachCandidate]
       (const uint32_t *leaf, int count) {
       for (int i=0;i<count;i++)
         ray.tMax = lambdaToExecuteForEachCandidate(leaf[i]);
@@ -705,11 +415,6 @@ namespace cuBQL {
               ray_t<T> &ray,
               bool _dbg)
   {
-// #ifdef NDEBUG
-    const bool dbg = false;
-// #else
-//     bool dbg = _dbg;
-// #endif
     using bvh_t = BinaryBVH<T,3>;
     using node_t = typename bvh_t::node_t;
     using scalar_t = typename bvh_t::scalar_t;
@@ -739,7 +444,6 @@ namespace cuBQL {
     // ------------------------------------------------------------------
     // traverse until there's nothing left to traverse:
     // ------------------------------------------------------------------
-    // if (dbg) dout << "fixedBoxQuery::traverse" << endl;
     while (true) {
 
       // ------------------------------------------------------------------
@@ -748,9 +452,7 @@ namespace cuBQL {
       // at which we need to pop
       // ------------------------------------------------------------------
       while (true) {
-        // if (dbg) printf("node %i.%i\n",(int)node.offset,(int)node.count);
         if (node.count != 0) {
-          // return;//xx
           // it's a boy! - seriously: this is not a inner node; so
           // we're either at a final leaf, or at an instance node
           if (blasStackBase != nullptr)
@@ -760,15 +462,6 @@ namespace cuBQL {
           // it's not a real leaf, so this must be a instance node
           tlasSavedNodePtr = bvh.nodes;
           tlasSavedPrimIDs = bvh.primIDs;
-#ifndef NDEBUG
-          // if (node.count != 1)
-          //   printf("TWO-LEVEL BVH MUST BE BUILT WITH 1 PRIM PER LEAF!\n");
-#endif
-          // if (dbg)
-          //   printf("inner-leaf primIDs %p ofs %i count %i\n",
-          //          bvh.primIDs,
-          //          (int)node.offset,
-          //          (int)node.count);
               
           int instID
             = bvh.primIDs
@@ -796,7 +489,6 @@ namespace cuBQL {
           // now check if those blas root node is _also_ a leaf:
           if (node.count != 0)
             break;
-          // if (dbg) printf("new node %i.%i\n",(int)node.offset,(int)node.count);
         }          
 
         
@@ -805,17 +497,8 @@ namespace cuBQL {
         node_t n0 = bvh.nodes[n0Idx];
         node_t n1 = bvh.nodes[n1Idx];
         scalar_t node_t0 = scalar_t(0), node_t1 = scalar_t(0);
-        bool o0 = rayIntersectsBox(node_t0,ray,rcp_dir,n0.bounds,dbg);
-        bool o1 = rayIntersectsBox(node_t1,ray,rcp_dir,n1.bounds,dbg);
-
-        // return; //xx
-
-        // if (dbg) {
-        //   dout << " node L " << n0.bounds << "\n";
-        //   dout << " node R " << n1.bounds << "\n";
-        //   dout << "children L hit " << int(o0) << " dist " << node_t0
-        //        << " R hit " << int(o1) << " dist " << node_t1 << "\n";
-        // }
+        bool o0 = rayIntersectsBox(node_t0,ray,rcp_dir,n0.bounds);
+        bool o1 = rayIntersectsBox(node_t1,ray,rcp_dir,n1.bounds);
         if (o0) {
           if (o1) {
             if ((stackPtr-traversalStack) >= STACK_DEPTH) {
@@ -843,14 +526,10 @@ namespace cuBQL {
         }
       }
 
-      // return;//xx
       
       if (node.count != 0 && blasStackBase != nullptr) {
         // we're at a valid leaf: call the lambda and see if that gave
         // us a new, closer cull radius
-        // if (dbg)
-        //   printf("trav leaf-leaf primIDs %p offset %i count %i\n",
-        //          bvh.primIDs,(int)node.offset,(int)node.count);
         ray.tMax  = processLeaf(bvh.primIDs,(int)node.offset,(int)node.count);
       }
       // ------------------------------------------------------------------
@@ -908,18 +587,17 @@ namespace cuBQL {
               ray_t<T> &ray,
               bool dbg)
   {
-    auto perLeaf = [dbg,&bvh,&ray,
+    auto perLeaf = [&bvh,&ray,
                     enterBlas,
                     leaveBlas,
                     intersectPrim]
       (const uint32_t *primIDs, int offset, int count) {
-      // if (dbg) printf("AT LEAF!, primIDs %p, count %i\n",bvh.primIDs,count);
-      for (int i=0;i<count;i++) { 
-        int primIdx = offset+i;
-        if (primIDs) primIdx = primIDs[primIdx];
-        ray.tMax = min(ray.tMax,intersectPrim(primIdx));
-      }
-      // if (dbg) printf("LEAVING LEAF! t = %f\n",ray.tMax);
+      auto perPrim = [&ray,&intersectPrim](int primID) {
+        ray.tMax = min(ray.tMax,intersectPrim(primID));
+        return ray.tMax;
+      };
+      ray.tMax = shrinkingRayQuery::twoLevel::device::forEachPrim(
+        perPrim,primIDs,offset,count,ray.tMax);
       return ray.tMax;
     };
     shrinkingRayQuery::twoLevel::forEachLeaf
