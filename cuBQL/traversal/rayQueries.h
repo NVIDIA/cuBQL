@@ -167,6 +167,42 @@ namespace cuBQL {
                        /*! REFERENCE to a ray, so 'enterBlas()' can modify it */
                        ray_t<T> &ray,
                        bool dbg=false);
+
+      /*! two-level BVH ray traversal for *wide* BVHes; both TLAS and all
+        BLASes have to be WideBVHes of the same width. Lambdas have the
+        same semantics as for the BinaryBVH variant above; in
+        particular, every leaf in the TLAS has to contain exactly one
+        instance. Children get visited front to back, and those whose
+        entry distance is beyond the current ray.tMax get culled
+        without being visited. */
+      template<typename EnterBlasLambda,
+               typename LeaveBlasLambda,
+               typename ProcessLeafLambda,
+               typename T, int W>
+      inline __cubql_both
+      void forEachLeaf(const EnterBlasLambda   &enterBlas,
+                       const LeaveBlasLambda   &leaveBlas,
+                       const ProcessLeafLambda &processLeaf,
+                       WideBVH<T,3,W> bvh,
+                       /*! REFERENCE to a ray, so 'enterBlas()' can modify it */
+                       ray_t<T> &ray,
+                       bool dbg=false);
+
+      /*! same as the WideBVH variant of forEachLeaf(), but calls the
+        lambda for each primitive, and expects it to return the new
+        ray.tMax */
+      template<typename EnterBlasLambda,
+               typename LeaveBlasLambda,
+               typename IntersectPrimLambda,
+               typename T, int W>
+      inline __cubql_both
+      void forEachPrim(const EnterBlasLambda     &enterBlas,
+                       const LeaveBlasLambda     &leaveBlas,
+                       const IntersectPrimLambda &intersectPrim,
+                       WideBVH<T,3,W> bvh,
+                       /*! REFERENCE to a ray, so 'enterBlas()' can modify it */
+                       ray_t<T> &ray,
+                       bool dbg=false);
     }
 
   } // ::cuBQL::shrinkingRayQuery
@@ -599,6 +635,184 @@ namespace cuBQL {
       ray.tMax = shrinkingRayQuery::twoLevel::device::forEachPrim(
         perPrim,primIDs,offset,count,ray.tMax);
       return ray.tMax;
+    };
+    shrinkingRayQuery::twoLevel::forEachLeaf
+      (enterBlas,leaveBlas,perLeaf,bvh,ray,dbg);
+  }
+
+  namespace shrinkingRayQuery {
+    namespace twoLevel {
+      /*! entry distance as stored in (the upper 32 bits of) a wide
+        traversal's stack entries. For non-float scalars this rounds
+        down, so culling against ray.tMax remains conservative */
+      template<typename T>
+      inline __cubql_both
+      float toStackDistance(T dist)
+      {
+        float f = (float)dist;
+        if ((T)f > dist) {
+          uint32_t bits = wideDevice::distanceKey(f);
+          bits = (f > 0.f) ? bits-1 : bits+1;
+          f = wideDevice::keyDistance(uint64_t(bits) << 32);
+        }
+        return f;
+      }
+    }
+  }
+
+  /*! two-level BVH ray traversal for wide BVHes; see comments on
+    declaration above */
+  template<typename EnterBlasLambda,
+           typename LeaveBlasLambda,
+           typename ProcessLeafLambda,
+           typename T, int W>
+  inline __cubql_both
+  void shrinkingRayQuery::twoLevel::
+  forEachLeaf(const EnterBlasLambda   &enterBlas,
+              const LeaveBlasLambda   &leaveBlas,
+              const ProcessLeafLambda &processLeaf,
+              WideBVH<T,3,W> bvh,
+              /*! REFERENCE to a ray, so 'enterBlas()' can modify it */
+              ray_t<T> &ray,
+              bool _dbg)
+  {
+    using bvh_t  = WideBVH<T,3,W>;
+    using node_t = typename bvh_t::node_t;
+    using vec3_t = vec_t<T,3>;
+    enum { LOG_W = wideDevice::log_of<W>::value };
+    static_assert(LOG_W > 0, "unsupported BVH width");
+    // each level pushes at most W-1 children, and replaces LOG_W
+    // levels of a binary BVH; so this is enough for what would be a
+    // depth-64 binary BVH
+    enum { STACK_DEPTH = (64*(W-1)+LOG_W-1)/LOG_W };
+    const uint64_t NO_CHILD = (uint64_t)-1;
+    const uint32_t LEAF_BIT = 1u<<31;
+
+    /* upper 32 bits are the (float) distance at which the ray enters
+       this child; lower 32 bits are either the ID of a wide node (for
+       inner children), or LEAF_BIT|(nodeID*W+childID) (for leaves) */
+    uint64_t traversalStack[STACK_DEPTH];
+    int stackSize = 0;
+    // stack size upon entering current BLAS, or -1 if in TLAS
+    int blasStackBase = -1;
+
+    const bvh_t tlas = bvh;
+    vec3_t saved_org = ray.origin, saved_dir = ray.direction;
+
+    auto fixZeroes = [](vec3_t &dir) {
+      if (dir.x == (T)0) dir.x = T(1e-20);
+      if (dir.y == (T)0) dir.y = T(1e-20);
+      if (dir.z == (T)0) dir.z = T(1e-20);
+    };
+    fixZeroes(ray.direction);
+    vec3_t rcp_dir = rcp(ray.direction);
+
+    uint32_t current = 0;
+    while (true) {
+      if (current & LEAF_BIT) {
+        const uint32_t childRef = current & ~LEAF_BIT;
+        const auto &leaf
+          = bvh.nodes[childRef >> LOG_W].children[childRef & (W-1)];
+        const int offset = (int)leaf.offset;
+        const int count  = (int)leaf.count;
+        if (blasStackBase < 0) {
+          // leaf in the TLAS, so this is an instance: enter that BLAS
+          const int instID = bvh.primIDs ? bvh.primIDs[offset] : offset;
+          saved_org = ray.origin;
+          saved_dir = ray.direction;
+          bvh_t blas;
+          ray_t<T> transformed_ray = ray;
+          enterBlas(transformed_ray,blas,instID);
+          ray.origin    = transformed_ray.origin;
+          ray.direction = transformed_ray.direction;
+          fixZeroes(ray.direction);
+          rcp_dir       = rcp(ray.direction);
+          bvh.nodes     = blas.nodes;
+          bvh.primIDs   = blas.primIDs;
+          blasStackBase = stackSize;
+          current       = 0;
+          continue;
+        }
+        // real leaf, in a BLAS
+        ray.tMax = processLeaf(bvh.primIDs,offset,count);
+      } else {
+        const node_t &node = bvh.nodes[current];
+        wideDevice::ChildOrder<W> childOrder;
+#pragma unroll
+        for (int c=0;c<W;c++) {
+          const auto &child = node.children[c];
+          T dist;
+          if (child.valid &&
+              rayIntersectsBox(dist,ray,rcp_dir,child.bounds))
+            childOrder.set(c,toStackDistance(dist),
+                           child.count
+                           ? (LEAF_BIT | (current << LOG_W) | (uint32_t)c)
+                           : (uint32_t)child.offset);
+          else
+            childOrder.clear(c);
+        }
+        wideDevice::sort(childOrder);
+        // push all but the closest one, farthest one first
+#pragma unroll
+        for (int c=W-1;c>0;--c)
+          if (childOrder.v[c] != NO_CHILD && stackSize < STACK_DEPTH)
+            traversalStack[stackSize++] = childOrder.v[c];
+        if (childOrder.v[0] != NO_CHILD) {
+          current = (uint32_t)childOrder.v[0];
+          continue;
+        }
+      }
+
+      // ------------------------------------------------------------------
+      // pop next un-traversed child from stack, discarding any that are
+      // more distant than current ray.tMax, and going back to the TLAS
+      // once we're done with everything that current BLAS has pushed
+      // ------------------------------------------------------------------
+      while (true) {
+        if (stackSize == blasStackBase) {
+          leaveBlas();
+          ray.origin    = saved_org;
+          ray.direction = saved_dir;
+          rcp_dir       = rcp(ray.direction);
+          bvh.nodes     = tlas.nodes;
+          bvh.primIDs   = tlas.primIDs;
+          blasStackBase = -1;
+        }
+        if (stackSize == 0)
+          return;
+        const uint64_t entry = traversalStack[--stackSize];
+        if ((T)wideDevice::keyDistance(entry) >= ray.tMax)
+          continue;
+        current = (uint32_t)entry;
+        break;
+      }
+    }
+  }
+
+  /*! two-level BVH ray traversal for wide BVHes; see comments on
+    declaration above */
+  template<typename EnterBlasLambda,
+           typename LeaveBlasLambda,
+           typename IntersectPrimLambda,
+           typename T, int W>
+  inline __cubql_both
+  void shrinkingRayQuery::twoLevel::
+  forEachPrim(const EnterBlasLambda     &enterBlas,
+              const LeaveBlasLambda     &leaveBlas,
+              const IntersectPrimLambda &intersectPrim,
+              WideBVH<T,3,W> bvh,
+              /*! REFERENCE to a ray, so 'enterBlas()' can modify it */
+              ray_t<T> &ray,
+              bool dbg)
+  {
+    auto perLeaf = [&ray,&intersectPrim]
+      (const uint32_t *primIDs, int offset, int count) {
+      auto perPrim = [&ray,&intersectPrim](int primID) {
+        ray.tMax = min(ray.tMax,intersectPrim(primID));
+        return ray.tMax;
+      };
+      return shrinkingRayQuery::twoLevel::device::forEachPrim(
+        perPrim,primIDs,offset,count,ray.tMax);
     };
     shrinkingRayQuery::twoLevel::forEachLeaf
       (enterBlas,leaveBlas,perLeaf,bvh,ray,dbg);
