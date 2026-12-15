@@ -201,6 +201,137 @@ template<typename T> void twoLevel()
   }
 }
 
+/*! collapses (cpu-built) binary BVH into an equivalent wide one */
+template<typename T, int W>
+static void collapse(std::vector<typename WideBVH<T,3,W>::Node> &wide,
+                     const BinaryBVH<T,3> &binary, int wideID, uint32_t rootID)
+{
+  std::vector<uint32_t> ids = { rootID };
+  for (size_t i = 0; i < ids.size() && (int)ids.size() < W;) {
+    const auto admin = binary.nodes[ids[i]].admin;
+    if (admin.count) { ++i; continue; }
+    ids[i] = (uint32_t)admin.offset;
+    ids.push_back((uint32_t)admin.offset+1);
+    i = 0;
+  }
+  for (int c = 0; c < W; ++c) {
+    typename WideBVH<T,3,W>::Node::Child child = {};
+    if (c < (int)ids.size()) {
+      const auto node = binary.nodes[ids[c]];
+      child.valid = 1;
+      child.bounds = node.bounds;
+      child.count = node.admin.count;
+      child.offset = node.admin.offset;
+      if (!node.admin.count) {
+        child.offset = wide.size();
+        wide.push_back({});
+        collapse<T,W>(wide,binary,(int)child.offset,ids[c]);
+      }
+    }
+    wide[wideID].children[c] = child;
+  }
+}
+
+/*! compares closest hits (on axis-aligned boxes, in translated
+  instances) found by wide two-level traversal to brute force */
+template<typename T, int W> void wideTwoLevel()
+{
+  using Binary = BinaryBVH<T,3>;
+  using Wide = WideBVH<T,3,W>;
+  using vec3 = vec_t<T,3>;
+  using box3 = box_t<T,3>;
+  uint32_t seed = 1;
+  auto rnd = [&]() {
+    seed = seed*1664525u+1013904223u;
+    return T(seed >> 8)/T(1<<24);
+  };
+  auto rndVec = [&](T scale) {
+    const T x = scale*rnd(), y = scale*rnd(), z = scale*rnd();
+    return vec3(x,y,z);
+  };
+  struct Level {
+    std::vector<box3> boxes;
+    Binary binary;
+    std::vector<typename Wide::Node> nodes;
+    Wide wide;
+    void build(int leafSize) {
+      BuildConfig config;
+      config.makeLeafThreshold = leafSize;
+      cpuBuilder(binary,boxes.data(),(uint32_t)boxes.size(),config);
+      nodes.assign(1,{});
+      collapse<T,W>(nodes,binary,0,0);
+      wide.nodes = nodes.data();
+      wide.numNodes = (uint32_t)nodes.size();
+      wide.primIDs = binary.primIDs;
+      wide.numPrims = binary.numPrims;
+    }
+  };
+  // includes BLASes whose root is a leaf
+  const int numPrims[] = {1,3,20,500};
+  Level blas[4], tlas;
+  for (int b = 0; b < 4; ++b) {
+    for (int i = 0; i < numPrims[b]; ++i) {
+      const vec3 lower = rndVec(T(1));
+      blas[b].boxes.push_back(box3(lower,lower+rndVec(T(.1))));
+    }
+    blas[b].build(4);
+  }
+  std::vector<vec3> offsets;
+  for (int i = 0; i < 100; ++i) {
+    offsets.push_back(rndVec(T(5)));
+    const box3 bounds = blas[i%4].binary.nodes[0].bounds;
+    tlas.boxes.push_back(box3(bounds.lower+offsets[i],bounds.upper+offsets[i]));
+  }
+  tlas.build(1);
+
+  int numHits = 0;
+  for (int r = 0; r < 2000; ++r) {
+    const vec3 org = rndVec(T(6));
+    vec3 dir = rndVec(T(2))-vec3(T(1));
+    if (r % 5 == 0) dir = vec3(T(0),T(0),T(r % 2 ? 1 : -1));
+    const ray_t<T> initial(org,dir,T(0),T(100));
+
+    int inst = -1, enters = 0, leaves = 0;
+    auto intersect = [&](int instID, uint32_t primID, ray_t<T> ray) {
+      if (ray.direction.x == T(0)) ray.direction.x = T(1e-20);
+      if (ray.direction.y == T(0)) ray.direction.y = T(1e-20);
+      if (ray.direction.z == T(0)) ray.direction.z = T(1e-20);
+      T t;
+      return rayIntersectsBox(t,ray,rcp(ray.direction),
+                              blas[instID%4].boxes[primID]) ? t : ray.tMax;
+    };
+    T expected = initial.tMax;
+    for (int i = 0; i < (int)offsets.size(); ++i)
+      for (uint32_t p = 0; p < blas[i%4].boxes.size(); ++p) {
+        ray_t<T> ray = initial;
+        ray.origin = org-offsets[i];
+        expected = min(expected,intersect(i,p,ray));
+      }
+    ray_t<T> ray = initial;
+    auto enter = [&](ray_t<T> &blasRay, Wide &destination, int instID) {
+      if (inst != -1) ++failures;
+      inst = instID; ++enters;
+      blasRay.origin = blasRay.origin-offsets[instID];
+      destination = blas[instID%4].wide;
+    };
+    auto leave = [&]() { inst = -1; ++leaves; };
+    auto prim = [&](uint32_t primID) { return intersect(inst,primID,ray); };
+    shrinkingRayQuery::twoLevel::forEachPrim(enter,leave,prim,tlas.wide,ray);
+    if (ray.tMax != expected || enters != leaves || inst != -1
+        || ray.origin.x != org.x || ray.origin.y != org.y || ray.origin.z != org.z) {
+      std::fprintf(stderr,"wide two-level ray (width %d): mismatch\n",W);
+      ++failures;
+    }
+    numHits += expected < initial.tMax;
+  }
+  if (numHits < 200) {
+    std::fprintf(stderr,"wide two-level ray: only %d rays hit anything\n",numHits);
+    ++failures;
+  }
+  for (auto &level : blas) cpu::freeBVH(level.binary);
+  cpu::freeBVH(tlas.binary);
+}
+
 template<typename T> void scalarRules()
 {
   const T nan = std::numeric_limits<T>::quiet_NaN();
@@ -328,6 +459,8 @@ static void binaryRadiusStackGuard()
 int main()
 {
   binary(); wide<2>(); wide<4>(); wide<8>(); twoLevel<float>(); twoLevel<double>();
+  wideTwoLevel<float,2>(); wideTwoLevel<float,4>(); wideTwoLevel<float,8>();
+  wideTwoLevel<double,4>(); wideTwoLevel<double,8>();
   scalarRules<float>(); scalarRules<double>();
   binaryRadiusStackGuard();
   statusQueries<bvh3f>();

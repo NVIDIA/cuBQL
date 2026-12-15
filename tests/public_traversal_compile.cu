@@ -35,6 +35,23 @@ extern "C" __global__ void binary_public_probe(cuBQL::bvh3f bvh, unsigned int *c
       visit,bvh,cuBQL::AxisAlignedRay<0,1>(cuBQL::vec3f(0),0,10));
 }
 
+template<typename BVH>
+__device__ void instantiateTwoLevel(BVH bvh, unsigned int *count)
+{
+  auto enter = [bvh] __device__ (cuBQL::ray3f &, BVH &blas, int) { blas = bvh; };
+  auto leave = [] __device__ () {};
+  auto shrink = [count] __device__ (unsigned int) { atomicAdd(count,1u); return 10.f; };
+  cuBQL::ray3f ray(cuBQL::vec3f(0),cuBQL::vec3f(1,0,0),0,10);
+  cuBQL::shrinkingRayQuery::twoLevel::forEachPrim(enter,leave,shrink,bvh,ray);
+}
+
+extern "C" __global__ void two_level_public_probe(
+    cuBQL::bvh3f bvh, unsigned int *count) { instantiateTwoLevel(bvh,count); }
+extern "C" __global__ void wide4_two_level_public_probe(
+    cuBQL::WideBVH<float,3,4> bvh, unsigned int *count) { instantiateTwoLevel(bvh,count); }
+extern "C" __global__ void wide8_two_level_public_probe(
+    cuBQL::WideBVH<float,3,8> bvh, unsigned int *count) { instantiateTwoLevel(bvh,count); }
+
 extern "C" __global__ void wide2_public_probe(
     cuBQL::WideBVH<float,3,2> bvh, unsigned int *count) { instantiate(bvh,count); }
 extern "C" __global__ void wide4_public_probe(
