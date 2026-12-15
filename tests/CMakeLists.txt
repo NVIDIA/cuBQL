@@ -30,6 +30,15 @@ if (CUBQL_HAVE_CUDA)
     CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
   add_test(NAME cubql_morton_sort_range COMMAND cubql_morton_sort_range)
 
+  add_executable(cubql_wide_bvh_single_leaf wide_bvh_single_leaf.cu)
+  target_link_libraries(cubql_wide_bvh_single_leaf PRIVATE cuBQL)
+  target_compile_definitions(cubql_wide_bvh_single_leaf PRIVATE CUBQL_HAVE_CUDA=1)
+  set_target_properties(cubql_wide_bvh_single_leaf PROPERTIES
+    CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  add_test(NAME cubql_wide_bvh_single_leaf COMMAND cubql_wide_bvh_single_leaf)
+  # when this regresses the build is likely to hang
+  set_tests_properties(cubql_wide_bvh_single_leaf PROPERTIES TIMEOUT 60)
+
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

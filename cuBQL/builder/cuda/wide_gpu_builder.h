@@ -84,8 +84,9 @@ namespace cuBQL {
         && /* on right level*/
         ((depth % (log_of<N>::value)) == 0)
 
-        || /* special case: single-node BVH */
-        (bvh.numNodes == 1);
+        || /* special case: BVH with only a (leaf) root node. numNodes can
+           be 2 for those, because node 1 is allocated but unused */
+        (bvh.numNodes <= 2);
 
       if (!isWideNodeRoot) 
         return;
