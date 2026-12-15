@@ -28,9 +28,11 @@ nvrtc.nvrtcGetProgramLog.argtypes = [c.c_void_p, c.c_void_p]
 nvrtc.nvrtcDestroyProgram.argtypes = [c.POINTER(c.c_void_p)]
 
 headers = sorted((root / "cuBQL/traversal").glob("*_device.h"))
-headers.append(root / "tests/traversal_smoke_cases.h")
-names = [str(p.relative_to(root)).encode() for p in headers]
-names[-1] = b"traversal_smoke_cases.h"
+headers.append(root / "cuBQL/traversal/shrinkingRadiusQuery_layout.h")
+headers.extend(root / "tests" / name for name in
+               ("traversal_smoke_cases.h", "layout_adapter_cases.h"))
+names = [(p.name if p.parent.name == "tests" else str(p.relative_to(root))).encode()
+         for p in headers]
 contents = [p.read_bytes() for p in headers]
 array = c.c_char_p * len(headers)
 

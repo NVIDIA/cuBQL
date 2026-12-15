@@ -43,7 +43,7 @@ endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-foreach(header fixedAnyShapeQuery fixedBoxQuery fixedRadiusQuery shrinkingRadiusQuery rayQueries)
+foreach(header fixedAnyShapeQuery fixedBoxQuery fixedRadiusQuery shrinkingRadiusQuery rayQueries shrinkingRadiusQuery_layout)
   add_library(cuBQL_header_${header} OBJECT public_header_compile.cpp)
   target_include_directories(cuBQL_header_${header} PRIVATE ${PROJECT_SOURCE_DIR})
   target_compile_definitions(cuBQL_header_${header} PRIVATE
