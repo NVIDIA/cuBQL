@@ -45,15 +45,32 @@ namespace cuBQL {
   }
   
   // ------------------------------------------------------------------
-  inline __cubql_both float fSquare_rd(float v)
-  { return v*v; }
+  /*! scales a square distance that was computed in floats, with
+      round-to-nearest, to be at most the exact one. Each rounding
+      makes a result too large by a factor of at most 1+u, with
+      u=2^-24. In D dimensions, at most n=D+3 such factors accumulate:
+      two for the difference (which gets squared), one for its square,
+      D-1 for the sum, and one for this scaling. A margin of n*u
+      covers them, since (1+u)^n (1-n*u) < 1. Assumes that no square
+      underflows. */
+  template<int D>
+  inline __cubql_both float fSqrNearest_rd(float sqr)
+  { return sqr*(1.f-(D+3)*(.5f*FLT_EPSILON)); }
 
+  /*! square of one of the D components of a difference vector */
+  template<int D=1>
+  inline __cubql_both float fSquare_rd(float v)
+  { return fSqrNearest_rd<D>(v*v); }
+
+  template<int D=1>
   inline __cubql_both float fSquare_rd(double v)
   { return toFloat_pos_rd(v*v); }
 
+  template<int D=1>
   inline __cubql_both float fSquare_rd(int v)
   { return toFloat_pos_rd(v*(int64_t)v); }
   
+  template<int D=1>
   inline __cubql_both float fSquare_rd(int64_t v)
   { float f = toFloat_pos_rd(v < 0 ? -v : v); return f*f; }
 
@@ -64,21 +81,21 @@ namespace cuBQL {
     float sum = 0.f;
 // #pragma unroll
     for (int i=0;i<D;i++)
-      sum += fSquare_rd(v[i]);
+      sum += fSquare_rd<D>(v[i]);
     return sum;
   }
 
   template<typename T>
   inline __cubql_both float fSqrLength_rd(vec_t<T,2> v)
-  { return fSquare_rd(v.x)+fSquare_rd(v.y); }
+  { return fSquare_rd<2>(v.x)+fSquare_rd<2>(v.y); }
   
   template<typename T>
   inline __cubql_both float fSqrLength_rd(vec_t<T,3> v)
-  { return fSquare_rd(v.x)+fSquare_rd(v.y)+fSquare_rd(v.z); }
+  { return fSquare_rd<3>(v.x)+fSquare_rd<3>(v.y)+fSquare_rd<3>(v.z); }
 
   template<typename T>
   inline __cubql_both float fSqrLength_rd(vec_t<T,4> v)
-  { return fSquare_rd(v.x)+fSquare_rd(v.y)+fSquare_rd(v.z)+fSquare_rd(v.w); }
+  { return fSquare_rd<4>(v.x)+fSquare_rd<4>(v.y)+fSquare_rd<4>(v.z)+fSquare_rd<4>(v.w); }
   
   
   // ------------------------------------------------------------------
@@ -117,7 +134,7 @@ namespace cuBQL {
     {
       vec2f projected = min(max(point,box.lower),box.upper);
       vec2f v = projected - point;
-      return dot(v,v);
+      return fSqrNearest_rd<2>(dot(v,v));
     }
     /*! compute square distance with round-down where necessary. Use
       this in traversal query-to-node distance checks, because the
@@ -129,7 +146,7 @@ namespace cuBQL {
     {
       vec3f projected = min(max(point,box.lower),box.upper);
       vec3f v = projected - point;
-      return dot(v,v);
+      return fSqrNearest_rd<3>(dot(v,v));
     }
     /*! compute square distance with round-down where necessary. Use
       this in traversal query-to-node distance checks, because the
@@ -141,7 +158,7 @@ namespace cuBQL {
     {
       vec4f projected = min(max(point,box.lower),box.upper);
       vec4f v = projected - point;
-      return dot(v,v);
+      return fSqrNearest_rd<4>(dot(v,v));
     }
 
 
@@ -207,7 +224,7 @@ namespace cuBQL {
       vec2d projected = min(max(point,box.lower),box.upper);
       vec2d v = projected - point;
 #ifdef __CUDA_ARCH__
-      return __ll2float_rd(dot(v,v));
+      return __double2float_rd(dot(v,v));
 #else
       return host::__udouble2float_rd(dot(v,v));
 #endif

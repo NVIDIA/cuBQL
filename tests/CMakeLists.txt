@@ -39,6 +39,13 @@ if (CUBQL_HAVE_CUDA)
   # when this regresses the build is likely to hang
   set_tests_properties(cubql_wide_bvh_single_leaf PROPERTIES TIMEOUT 60)
 
+  add_executable(cubql_radius_query_rounding radius_query_rounding.cu)
+  target_link_libraries(cubql_radius_query_rounding PRIVATE cuBQL)
+  target_compile_definitions(cubql_radius_query_rounding PRIVATE CUBQL_HAVE_CUDA=1)
+  set_target_properties(cubql_radius_query_rounding PROPERTIES
+    CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  add_test(NAME cubql_radius_query_rounding COMMAND cubql_radius_query_rounding)
+
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
