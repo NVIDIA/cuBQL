@@ -286,7 +286,7 @@ namespace cuBQL {
       using Node = typename WideBVH<T,D,W>::Node;
 
       auto nodeDistance = [queryPoint](const auto &node) {
-        return sqrDistance(node.bounds,queryPoint);
+        return fSqrDistance_rd(queryPoint,node.bounds);
       };
       wideDevice::forEachLeaf<Node,W>(
           lambdaToExecuteForEachCandidateLeaf,bvh.nodes,bvh.primIDs,nodeDistance,maxQueryDistSquare);
